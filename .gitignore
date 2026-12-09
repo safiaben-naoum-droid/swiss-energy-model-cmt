@@ -4,3 +4,8 @@
 # Generated preprocessing data
 data/hourly_data_2025.csv 
 
+# Compiled C executable
+bin/energy_model 
+
+# Generated simulation results
+results/scenario_results.csv
