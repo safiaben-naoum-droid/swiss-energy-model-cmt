@@ -1,0 +1,6 @@
+# macOS system files
+.DS_Store
+
+# Generated preprocessing data
+data/hourly_data_2025.csv 
+
