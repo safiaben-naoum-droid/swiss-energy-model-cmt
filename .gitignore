@@ -9,3 +9,9 @@ bin/energy_model
 
 # Generated simulation results
 results/scenario_results.csv
+
+# Generated figures and summary table
+results/demand_coverage_heatmaps.png
+results/storage_sensitivity.png
+results/unused_surplus_heatmaps.png
+results/summary_results.csv
