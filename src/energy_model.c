@@ -29,7 +29,7 @@ typedef struct {
     double storage_duration_h;
 } ModelParameters;
 
-// Define the results of one annual simulation
+// Define the results of one simulation
 typedef struct {
     double total_demand_MWh;
     double unmet_demand_MWh;
@@ -37,11 +37,12 @@ typedef struct {
     double demand_coverage;
 } SimulationResults;
 
-// Simulate one year for a given set of model parameters
+// Simulate a given number of hours for a set of model parameters
 SimulationResults simulate(const HourlyData hourly_data[],
-                           ModelParameters parameters) {
+                           ModelParameters parameters,
+                           int n_hours) {
 
-    // Initialize annual results
+    // Initialize simulation results
     SimulationResults results = {0};
 
     // Initialize stored energy
@@ -54,8 +55,8 @@ SimulationResults simulate(const HourlyData hourly_data[],
     double max_discharge_power_MW =
         parameters.storage_capacity_MWh / parameters.storage_duration_h;
 
-    // Simulate each hour of the year
-    for (int t = 0; t < N_HOURS; t++) {
+    // Simulate each hour of the selected time period
+    for (int t = 0; t < n_hours; t++) {
 
         // Calculate electricity demand
         double demand_MW =
@@ -106,6 +107,14 @@ SimulationResults simulate(const HourlyData hourly_data[],
             + parameters.charge_efficiency * charge_power_MW * DT
             - discharge_power_MW * DT / parameters.discharge_efficiency;
 
+        // Check physical storage energy bounds
+        if (!isfinite(stored_energy_MWh) ||
+            stored_energy_MWh < -1e-8 ||
+            stored_energy_MWh > parameters.storage_capacity_MWh + 1e-8) {
+            fprintf(stderr, "Error: Invalid stored energy at hour %d.\n", t);
+            exit(EXIT_FAILURE);
+        }
+
         // Enforce storage energy bounds against rounding errors
         stored_energy_MWh = fmax(0.0,
             fmin(parameters.storage_capacity_MWh, stored_energy_MWh));
@@ -117,21 +126,96 @@ SimulationResults simulate(const HourlyData hourly_data[],
         double unused_surplus_MW =
             fmax(0.0, balance_MW - charge_power_MW);
         
-        // Accumulate annual energy totals
+        // Accumulate energy totals
         results.total_demand_MWh += demand_MW * DT;
         results.unmet_demand_MWh += unmet_power_MW * DT;
         results.unused_surplus_MWh += unused_surplus_MW * DT;
     }
 
-    // Calculate annual demand coverage
+    // Check the consistency of energy indicators
+    if (!isfinite(results.total_demand_MWh) ||
+        !isfinite(results.unmet_demand_MWh) ||
+        !isfinite(results.unused_surplus_MWh) ||
+        results.total_demand_MWh <= 0.0 ||
+        results.unmet_demand_MWh < 0.0 ||
+        results.unmet_demand_MWh > results.total_demand_MWh ||
+        results.unused_surplus_MWh < 0.0) {
+        fprintf(stderr, "Error: Invalid energy indicators.\n");
+        exit(EXIT_FAILURE);
+    }
+
+    // Calculate demand coverage
     results.demand_coverage =
         1.0 - results.unmet_demand_MWh / results.total_demand_MWh;
+
+    // Check demand coverage bounds
+    if (!isfinite(results.demand_coverage) ||
+        results.demand_coverage < 0.0 ||
+        results.demand_coverage > 1.0) {
+        fprintf(stderr, "Error: Invalid demand coverage.\n");
+        exit(EXIT_FAILURE);
+    }
 
     return results;
 }
 
+// Verify the numerical implementation of the energy model
+void test_energy_model(void) {
+
+    // Define synthetic hourly electricity data
+    HourlyData test_data[4] = {
+        {"Hour 0", 500.0, 0.0, 700.0, 0.0, 0.0},
+        {"Hour 1", 500.0, 0.0, 900.0, 0.0, 0.0},
+        {"Hour 2", 500.0, 0.0, 200.0, 0.0, 0.0},
+        {"Hour 3", 500.0, 0.0, 150.0, 0.0, 0.0}
+    };
+
+    // Define model parameters for the numerical test
+    ModelParameters test_parameters = {0};
+
+    test_parameters.alpha = 1.0;
+    test_parameters.beta = 1.0;
+    test_parameters.gamma = 1.0;
+    test_parameters.storage_capacity_MWh = 500.0;
+    test_parameters.charge_efficiency = 1.0;
+    test_parameters.discharge_efficiency = 1.0;
+    test_parameters.storage_duration_h = 1.0;
+
+    // Reproduce the conceptual model example with a 500 MWh battery
+    SimulationResults test_results =
+        simulate(test_data, test_parameters, 4);
+
+    // Compare numerical results with theoretical values
+    if (fabs(test_results.total_demand_MWh - 2000.0) > 1e-8 ||
+        fabs(test_results.unmet_demand_MWh - 150.0) > 1e-8 ||
+        fabs(test_results.unused_surplus_MWh - 100.0) > 1e-8 ||
+        fabs(test_results.demand_coverage - 0.925) > 1e-8) {
+        fprintf(stderr, "Error: Numerical test with storage failed.\n");
+        exit(EXIT_FAILURE);
+    }
+
+    // Repeat the numerical test without energy storage
+    test_parameters.storage_capacity_MWh = 0.0;
+
+    test_results = simulate(test_data, test_parameters, 4);
+
+    // Compare numerical results with theoretical values
+    if (fabs(test_results.total_demand_MWh - 2000.0) > 1e-8 ||
+        fabs(test_results.unmet_demand_MWh - 650.0) > 1e-8 ||
+        fabs(test_results.unused_surplus_MWh - 600.0) > 1e-8 ||
+        fabs(test_results.demand_coverage - 0.675) > 1e-8) {
+        fprintf(stderr, "Error: Numerical test without storage failed.\n");
+        exit(EXIT_FAILURE);
+    }
+
+    printf("All numerical tests passed successfully.\n");
+}
+
 // Main program: import data, define scenarios, run simulations and export results
 int main(void) {
+
+    // Verify the model before running annual simulations
+    test_energy_model();
 
     // Allocate memory for the hourly electricity data
     HourlyData hourly_data[N_HOURS];
@@ -255,7 +339,7 @@ int main(void) {
                 parameters.storage_capacity_MWh = storage_capacity_values[k];
 
                 // Run the annual simulation
-                SimulationResults results = simulate(hourly_data, parameters);
+                SimulationResults results = simulate(hourly_data, parameters, N_HOURS);
 
                 // Write simulation parameters and results to the CSV file
                 fprintf(output_file,
