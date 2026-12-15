@@ -100,7 +100,7 @@ This runs the preprocessing, the model verification, all scenario simulations an
 
 ## Contributors
 
-Safia Ben-Naoum
+Safia Ben Naoum
 
 ## Acknowledgments
 
