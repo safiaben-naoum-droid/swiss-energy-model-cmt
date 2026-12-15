@@ -1,12 +1,24 @@
 // Computational model of the Swiss electricity system
+//
+// Reads the hourly input data (data/hourly_data_2025.csv) and the scenario
+// parameters (data/parameters.txt), simulates the hourly electricity balance
+// with storage for every parameter combination, and writes the annual results
+// to results/scenario_results.csv.
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 
 // Define model constants
 #define N_HOURS 8760
 #define DT 1.0
+#define MAX_VALUES 32
+
+// Define input and output file paths (relative to the project root)
+#define DATA_FILE "data/hourly_data_2025.csv"
+#define PARAMETER_FILE "data/parameters.txt"
+#define OUTPUT_FILE "results/scenario_results.csv"
 
 // Define the structure of hourly electricity data
 typedef struct {
@@ -16,7 +28,7 @@ typedef struct {
     double solar_MW;
     double hydro_MW;
     double additional_MW;
-} HourlyData; 
+} HourlyData;
 
 // Define the model parameters for one simulation
 typedef struct {
@@ -35,54 +47,65 @@ typedef struct {
     double unmet_demand_MWh;
     double unused_surplus_MWh;
     double demand_coverage;
+    double final_storage_MWh;
 } SimulationResults;
 
-// Simulate a given number of hours for a set of model parameters
+// Define the scenario grid read from the parameter file
+typedef struct {
+    double alpha;
+    double beta[MAX_VALUES];
+    size_t n_beta;
+    double gamma[MAX_VALUES];
+    size_t n_gamma;
+    double storage_capacity_MWh[MAX_VALUES];
+    size_t n_storage;
+    double round_trip_efficiency;
+    double storage_duration_h;
+    int spin_up;
+} ScenarioGrid;
+
+// Simulate a given number of hours for a set of model parameters,
+// starting from the stored energy initial_storage_MWh
 SimulationResults simulate(const HourlyData hourly_data[],
                            ModelParameters parameters,
-                           int n_hours) {
+                           int n_hours,
+                           double initial_storage_MWh) {
 
-    // Initialize simulation results
     SimulationResults results = {0};
 
-    // Initialize stored energy
-    double stored_energy_MWh = 0.0;
+    double stored_energy_MWh = initial_storage_MWh;
 
-    // Calculate maximum charging and discharging powers
+    // Maximum charging and discharging powers: P_max = E_max / tau
     double max_charge_power_MW =
         parameters.storage_capacity_MWh / parameters.storage_duration_h;
 
     double max_discharge_power_MW =
         parameters.storage_capacity_MWh / parameters.storage_duration_h;
 
-    // Simulate each hour of the selected time period
     for (int t = 0; t < n_hours; t++) {
 
-        // Calculate electricity demand
+        // Apply scenario multipliers to the historical profiles
         double demand_MW =
             parameters.alpha * hourly_data[t].consumption_MW;
 
-        // Calculate nuclear and photovoltaic generation
         double nuclear_MW =
             parameters.beta * hourly_data[t].nuclear_MW;
 
         double solar_MW =
             parameters.gamma * hourly_data[t].solar_MW;
 
-        // Calculate total electricity generation
         double total_production_MW =
             nuclear_MW + solar_MW
             + hourly_data[t].hydro_MW
             + hourly_data[t].additional_MW;
 
-        // Calculate electricity balance before storage
+        // Electricity balance before storage
         double balance_MW = total_production_MW - demand_MW;
-        
-        // Initialize charging and discharging powers
+
         double charge_power_MW = 0.0;
         double discharge_power_MW = 0.0;
 
-        // Charge the battery in case of surplus
+        // Charge in case of surplus: the most restrictive of the three limits applies
         if (balance_MW > 0.0) {
 
             charge_power_MW = fmin(
@@ -92,7 +115,7 @@ SimulationResults simulate(const HourlyData hourly_data[],
                      / (parameters.charge_efficiency * DT))
             );
 
-        // Discharge the battery in case of deficit
+        // Discharge in case of deficit: the most restrictive of the three limits applies
         } else if (balance_MW < 0.0) {
 
             discharge_power_MW = fmin(
@@ -101,8 +124,8 @@ SimulationResults simulate(const HourlyData hourly_data[],
                      parameters.discharge_efficiency * stored_energy_MWh / DT)
             );
         }
-        
-        // Update stored energy
+
+        // Update stored energy (losses applied on both charging and discharging)
         stored_energy_MWh = stored_energy_MWh
             + parameters.charge_efficiency * charge_power_MW * DT
             - discharge_power_MW * DT / parameters.discharge_efficiency;
@@ -119,14 +142,13 @@ SimulationResults simulate(const HourlyData hourly_data[],
         stored_energy_MWh = fmax(0.0,
             fmin(parameters.storage_capacity_MWh, stored_energy_MWh));
 
-        // Calculate remaining unmet demand and unused surplus
+        // Remaining unmet demand and unused surplus after storage
         double unmet_power_MW =
             fmax(0.0, -balance_MW - discharge_power_MW);
 
         double unused_surplus_MW =
             fmax(0.0, balance_MW - charge_power_MW);
-        
-        // Accumulate energy totals
+
         results.total_demand_MWh += demand_MW * DT;
         results.unmet_demand_MWh += unmet_power_MW * DT;
         results.unused_surplus_MWh += unused_surplus_MW * DT;
@@ -144,11 +166,9 @@ SimulationResults simulate(const HourlyData hourly_data[],
         exit(EXIT_FAILURE);
     }
 
-    // Calculate demand coverage
     results.demand_coverage =
         1.0 - results.unmet_demand_MWh / results.total_demand_MWh;
 
-    // Check demand coverage bounds
     if (!isfinite(results.demand_coverage) ||
         results.demand_coverage < 0.0 ||
         results.demand_coverage > 1.0) {
@@ -156,88 +176,190 @@ SimulationResults simulate(const HourlyData hourly_data[],
         exit(EXIT_FAILURE);
     }
 
+    results.final_storage_MWh = stored_energy_MWh;
+
     return results;
 }
 
-// Verify the numerical implementation of the energy model
-void test_energy_model(void) {
+// Simulate one year; with spin-up, the year is first simulated once
+// to obtain the initial stored energy, and only the second pass is kept
+SimulationResults simulate_year(const HourlyData hourly_data[],
+                                ModelParameters parameters,
+                                int spin_up) {
 
-    // Define synthetic hourly electricity data
-    HourlyData test_data[4] = {
+    double initial_storage_MWh = 0.0;
+
+    if (spin_up) {
+        SimulationResults spin_up_results =
+            simulate(hourly_data, parameters, N_HOURS, 0.0);
+        initial_storage_MWh = spin_up_results.final_storage_MWh;
+    }
+
+    return simulate(hourly_data, parameters, N_HOURS, initial_storage_MWh);
+}
+
+// Verify the implementation against the hand-calculated example
+// of the conceptual model (500 MWh battery, 100% efficiencies)
+void verify_energy_model(void) {
+
+    // Synthetic data giving the balances +200, +400, -300, -350 MW
+    HourlyData verification_data[4] = {
         {"Hour 0", 500.0, 0.0, 700.0, 0.0, 0.0},
         {"Hour 1", 500.0, 0.0, 900.0, 0.0, 0.0},
         {"Hour 2", 500.0, 0.0, 200.0, 0.0, 0.0},
         {"Hour 3", 500.0, 0.0, 150.0, 0.0, 0.0}
     };
 
-    // Define model parameters for the numerical test
-    ModelParameters test_parameters = {0};
+    ModelParameters verification_parameters = {0};
 
-    test_parameters.alpha = 1.0;
-    test_parameters.beta = 1.0;
-    test_parameters.gamma = 1.0;
-    test_parameters.storage_capacity_MWh = 500.0;
-    test_parameters.charge_efficiency = 1.0;
-    test_parameters.discharge_efficiency = 1.0;
-    test_parameters.storage_duration_h = 1.0;
+    verification_parameters.alpha = 1.0;
+    verification_parameters.beta = 1.0;
+    verification_parameters.gamma = 1.0;
+    verification_parameters.storage_capacity_MWh = 500.0;
+    verification_parameters.charge_efficiency = 1.0;
+    verification_parameters.discharge_efficiency = 1.0;
+    verification_parameters.storage_duration_h = 1.0;
 
-    // Reproduce the conceptual model example with a 500 MWh battery
-    SimulationResults test_results =
-        simulate(test_data, test_parameters, 4);
+    // With storage: expected E_U = 150 MWh and E_exc = 100 MWh
+    SimulationResults verification_results =
+        simulate(verification_data, verification_parameters, 4, 0.0);
 
-    // Compare numerical results with theoretical values
-    if (fabs(test_results.total_demand_MWh - 2000.0) > 1e-8 ||
-        fabs(test_results.unmet_demand_MWh - 150.0) > 1e-8 ||
-        fabs(test_results.unused_surplus_MWh - 100.0) > 1e-8 ||
-        fabs(test_results.demand_coverage - 0.925) > 1e-8) {
-        fprintf(stderr, "Error: Numerical test with storage failed.\n");
+    if (fabs(verification_results.total_demand_MWh - 2000.0) > 1e-8 ||
+        fabs(verification_results.unmet_demand_MWh - 150.0) > 1e-8 ||
+        fabs(verification_results.unused_surplus_MWh - 100.0) > 1e-8 ||
+        fabs(verification_results.demand_coverage - 0.925) > 1e-8) {
+        fprintf(stderr, "Error: Verification with storage failed.\n");
         exit(EXIT_FAILURE);
     }
 
-    // Repeat the numerical test without energy storage
-    test_parameters.storage_capacity_MWh = 0.0;
+    // Without storage: expected E_U = 650 MWh and E_exc = 600 MWh
+    verification_parameters.storage_capacity_MWh = 0.0;
 
-    test_results = simulate(test_data, test_parameters, 4);
+    verification_results =
+        simulate(verification_data, verification_parameters, 4, 0.0);
 
-    // Compare numerical results with theoretical values
-    if (fabs(test_results.total_demand_MWh - 2000.0) > 1e-8 ||
-        fabs(test_results.unmet_demand_MWh - 650.0) > 1e-8 ||
-        fabs(test_results.unused_surplus_MWh - 600.0) > 1e-8 ||
-        fabs(test_results.demand_coverage - 0.675) > 1e-8) {
-        fprintf(stderr, "Error: Numerical test without storage failed.\n");
+    if (fabs(verification_results.total_demand_MWh - 2000.0) > 1e-8 ||
+        fabs(verification_results.unmet_demand_MWh - 650.0) > 1e-8 ||
+        fabs(verification_results.unused_surplus_MWh - 600.0) > 1e-8 ||
+        fabs(verification_results.demand_coverage - 0.675) > 1e-8) {
+        fprintf(stderr, "Error: Verification without storage failed.\n");
         exit(EXIT_FAILURE);
     }
 
-    printf("All numerical tests passed successfully.\n");
+    printf("Model verification against the hand-calculated example passed.\n");
 }
 
-// Main program: import data, define scenarios, run simulations and export results
-int main(void) {
+// Read all numbers following a parameter name into an array;
+// returns the number of values read
+size_t parse_values(const char *text, double values[], size_t max_values) {
 
-    // Verify the model before running annual simulations
-    test_energy_model();
+    size_t n_values = 0;
+    char *end;
+    double value = strtod(text, &end);
 
-    // Allocate memory for the hourly electricity data
-    HourlyData hourly_data[N_HOURS];
+    while (end != text && n_values < max_values) {
+        values[n_values++] = value;
+        text = end;
+        value = strtod(text, &end);
+    }
 
-    // Open the hourly electricity data file
-    FILE *input_file = fopen("data/hourly_data_2025.csv", "r");
+    return n_values;
+}
 
-    if (input_file == NULL) {
-        fprintf(stderr, "Unable to open the input CSV file.\n");
+// Read the scenario grid from the parameter file; returns 0 on success
+int read_parameters(const char *filename, ScenarioGrid *grid) {
+
+    FILE *file = fopen(filename, "r");
+
+    if (file == NULL) {
+        fprintf(stderr, "Unable to open the parameter file %s.\n", filename);
         return 1;
     }
 
-    // Skip the CSV header
+    // Invalid default values, used to detect parameters missing from the file
+    grid->alpha = -1.0;
+    grid->n_beta = grid->n_gamma = grid->n_storage = 0;
+    grid->round_trip_efficiency = -1.0;
+    grid->storage_duration_h = -1.0;
+    grid->spin_up = -1;
+
+    char line[512];
+    char name[64];
+    int offset;
+    double values[MAX_VALUES];
+
+    while (fgets(line, sizeof(line), file) != NULL) {
+
+        // Skip comments and empty lines
+        if (line[0] == '#' || sscanf(line, "%63s%n", name, &offset) != 1) {
+            continue;
+        }
+
+        size_t n_values = parse_values(line + offset, values, MAX_VALUES);
+
+        if (n_values == 0) {
+            fprintf(stderr, "No value given for parameter %s.\n", name);
+            fclose(file);
+            return 1;
+        }
+
+        if (strcmp(name, "alpha") == 0) {
+            grid->alpha = values[0];
+        } else if (strcmp(name, "beta") == 0) {
+            memcpy(grid->beta, values, n_values * sizeof(double));
+            grid->n_beta = n_values;
+        } else if (strcmp(name, "gamma") == 0) {
+            memcpy(grid->gamma, values, n_values * sizeof(double));
+            grid->n_gamma = n_values;
+        } else if (strcmp(name, "storage_capacity_MWh") == 0) {
+            memcpy(grid->storage_capacity_MWh, values, n_values * sizeof(double));
+            grid->n_storage = n_values;
+        } else if (strcmp(name, "round_trip_efficiency") == 0) {
+            grid->round_trip_efficiency = values[0];
+        } else if (strcmp(name, "storage_duration_h") == 0) {
+            grid->storage_duration_h = values[0];
+        } else if (strcmp(name, "spin_up") == 0) {
+            grid->spin_up = (int) values[0];
+        } else {
+            fprintf(stderr, "Unknown parameter %s.\n", name);
+            fclose(file);
+            return 1;
+        }
+    }
+
+    fclose(file);
+
+    if (grid->alpha <= 0.0 || grid->n_beta == 0 || grid->n_gamma == 0 ||
+        grid->n_storage == 0 ||
+        grid->round_trip_efficiency <= 0.0 || grid->round_trip_efficiency > 1.0 ||
+        grid->storage_duration_h <= 0.0 ||
+        (grid->spin_up != 0 && grid->spin_up != 1)) {
+        fprintf(stderr, "Missing or invalid parameters in %s.\n", filename);
+        return 1;
+    }
+
+    return 0;
+}
+
+// Read the hourly input data; returns 0 on success
+int read_hourly_data(const char *filename, HourlyData hourly_data[]) {
+
+    FILE *input_file = fopen(filename, "r");
+
+    if (input_file == NULL) {
+        fprintf(stderr, "Unable to open the input CSV file %s.\n", filename);
+        return 1;
+    }
+
     char line[256];
 
+    // Skip the CSV header
     if (fgets(line, sizeof(line), input_file) == NULL) {
         fprintf(stderr, "Unable to read the CSV header.\n");
         fclose(input_file);
         return 1;
     }
 
-    // Read hourly electricity data
     for (int t = 0; t < N_HOURS; t++) {
 
         if (fgets(line, sizeof(line), input_file) == NULL) {
@@ -269,79 +391,67 @@ int main(void) {
         return 1;
     }
 
-    // Close the input file
     fclose(input_file);
 
-    // Confirm successful data import
+    return 0;
+}
+
+// Main program: import data and parameters, run all scenarios, export results
+int main(void) {
+
+    verify_energy_model();
+
+    // Static storage avoids placing the 8760-hour array on the stack
+    static HourlyData hourly_data[N_HOURS];
+
+    if (read_hourly_data(DATA_FILE, hourly_data) != 0) {
+        return 1;
+    }
+
     printf("Successfully loaded %d hourly observations.\n", N_HOURS);
 
-    // Initialize model parameters
+    ScenarioGrid grid;
+
+    if (read_parameters(PARAMETER_FILE, &grid) != 0) {
+        return 1;
+    }
+
+    // Parameters fixed across all simulations;
+    // the round-trip efficiency is split equally between charging and discharging
     ModelParameters parameters = {0};
+    parameters.alpha = grid.alpha;
+    parameters.charge_efficiency = sqrt(grid.round_trip_efficiency);
+    parameters.discharge_efficiency = sqrt(grid.round_trip_efficiency);
+    parameters.storage_duration_h = grid.storage_duration_h;
 
-    // Define the electricity demand multiplier
-    parameters.alpha = 1.0;
-
-    // Define nuclear generation scenarios
-    double beta_values[] = {1.0, 0.5, 0.0};
-
-    // Define photovoltaic generation scenarios
-    double gamma_values[] = {1.0, 1.5, 2.0, 2.5, 3.0,
-                             3.5, 4.0, 4.5, 5.0};
-
-    // Define additional storage capacity scenarios in MWh
-    double storage_capacity_values[] = {
-        0.0, 1000.0, 2000.0, 5000.0,
-        10000.0, 20000.0, 40000.0, 80000.0
-    };
-
-    // Define charging and discharging efficiencies
-    parameters.charge_efficiency = sqrt(0.85);
-    parameters.discharge_efficiency = sqrt(0.85);
-
-    // Define the nominal storage duration in hours
-    parameters.storage_duration_h = 4.0;
-
-    // Determine the number of values for each variable parameter
-    size_t n_beta = sizeof(beta_values) / sizeof(beta_values[0]);
-
-    size_t n_gamma = sizeof(gamma_values) / sizeof(gamma_values[0]);
-
-    size_t n_storage = sizeof(storage_capacity_values)
-        / sizeof(storage_capacity_values[0]);
-    
-    // Open the output CSV file
-    FILE *output_file = fopen("results/scenario_results.csv", "w");
+    FILE *output_file = fopen(OUTPUT_FILE, "w");
 
     if (output_file == NULL) {
         fprintf(stderr, "Unable to open the output CSV file.\n");
         return 1;
     }
 
-    // Write the CSV header
     fprintf(output_file,
         "beta,gamma,storage_capacity_MWh,"
         "total_demand_MWh,unmet_demand_MWh,"
         "unused_surplus_MWh,demand_coverage\n");
 
-    // Iterate over all nuclear generation scenarios
-    for (size_t i = 0; i < n_beta; i++) {
+    // Nested loops over nuclear, photovoltaic and storage scenarios
+    for (size_t i = 0; i < grid.n_beta; i++) {
 
-        parameters.beta = beta_values[i];
+        parameters.beta = grid.beta[i];
 
-        // Iterate over all photovoltaic generation scenarios
-        for (size_t j = 0; j < n_gamma; j++) {
+        for (size_t j = 0; j < grid.n_gamma; j++) {
 
-            parameters.gamma = gamma_values[j];
+            parameters.gamma = grid.gamma[j];
 
-            // Iterate over all storage capacity scenarios
-            for (size_t k = 0; k < n_storage; k++) {
+            for (size_t k = 0; k < grid.n_storage; k++) {
 
-                parameters.storage_capacity_MWh = storage_capacity_values[k];
+                parameters.storage_capacity_MWh = grid.storage_capacity_MWh[k];
 
-                // Run the annual simulation
-                SimulationResults results = simulate(hourly_data, parameters, N_HOURS);
+                SimulationResults results =
+                    simulate_year(hourly_data, parameters, grid.spin_up);
 
-                // Write simulation parameters and results to the CSV file
                 fprintf(output_file,
                     "%.2f,%.2f,%.2f,%.6f,%.6f,%.6f,%.10f\n",
                     parameters.beta,
@@ -354,18 +464,17 @@ int main(void) {
             }
         }
     }
-    
-    // Close the output CSV file
+
     if (fclose(output_file) != 0) {
         fprintf(stderr, "Unable to close the output CSV file.\n");
         return 1;
     }
 
-    // Confirm successful completion of the simulations
-    printf("Successfully completed %zu simulations.\n",
-        n_beta * n_gamma * n_storage);
+    printf("Successfully completed %zu simulations (spin-up: %s).\n",
+        grid.n_beta * grid.n_gamma * grid.n_storage,
+        grid.spin_up ? "yes" : "no");
 
-    printf("Results saved to results/scenario_results.csv.\n");
+    printf("Results saved to %s.\n", OUTPUT_FILE);
 
     return 0;
 }

@@ -1,0 +1,25 @@
+# Scenario parameters for the Swiss electricity model (read by src/energy_model.c)
+# Format: one parameter per line, name followed by one or more values separated by spaces.
+# Lines starting with '#' are comments.
+
+# Electricity demand multiplier (alpha)
+alpha 1.0
+
+# Nuclear generation multipliers (beta): unchanged, 50% reduction, phase-out
+beta 1.0 0.5 0.0
+
+# Photovoltaic generation multipliers (gamma)
+gamma 1.0 1.5 2.0 2.5 3.0 3.5 4.0 4.5 5.0
+
+# Additional storage capacities (MWh)
+# 0-80 GWh: battery-scale storage; 1, 5 and 10 TWh: seasonal-scale storage
+storage_capacity_MWh 0 1000 2000 5000 10000 20000 40000 80000 1000000 5000000 10000000
+
+# Round-trip storage efficiency (NREL ATB 2025); split equally between charging and discharging
+round_trip_efficiency 0.85
+
+# Nominal charging/discharging duration (h): maximum power = capacity / duration
+storage_duration_h 4.0
+
+# Spin-up: 1 = simulate the year once beforehand and start from the final storage level, 0 = start empty
+spin_up 1

@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # Automated computational workflow for the Swiss electricity model
+# Build the C model first with `make` (see README.md).
 
 # Stop execution if a command fails
 set -e
@@ -8,24 +9,20 @@ set -e
 # Move to the project root directory
 cd "$(dirname "$0")"
 
-# Ensure that output directories exist
-mkdir -p bin results
+if [ ! -x bin/energy_model ]; then
+    echo "Error: bin/energy_model not found. Compile it first with 'make'."
+    exit 1
+fi
 
-# Preprocess hourly electricity data
+mkdir -p results
+
 echo "Step 1: Data preprocessing"
 python3 src/preprocess_data.py
 
-# Compile the computational model
-echo "Step 2: C model compilation"
-gcc -Wall -Wextra -Wpedantic src/energy_model.c -o bin/energy_model -lm
-
-# Run numerical tests and annual simulations
-echo "Step 3: Numerical tests and scenario simulations"
+echo "Step 2: Model verification and scenario simulations"
 ./bin/energy_model
 
-# Analyze simulation results and generate figures
-echo "Step 4: Results analysis and visualization"
+echo "Step 3: Results analysis and visualization"
 python3 src/analyze_results.py
 
-# Confirm successful completion
 echo "Computational workflow completed successfully."
