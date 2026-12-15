@@ -12,6 +12,14 @@ The workflow consists of three steps:
 2. `bin/energy_model` (C, compiled from `src/energy_model.c`): verifies the model against a hand-calculated example, then runs all scenarios defined in `data/parameters.txt`.
 3. `src/analyze_results.py` (Python): generates the figures and the summary table.
 
+### Project structure
+
+- `data/`: input data and scenario parameters
+- `src/`: Python and C source code
+- `bin/`: compiled C program (created by `make`)
+- `results/`: generated figures and tables (created by `run.sh`)
+- `docs/`: final report
+
 ### Input files
 
 Located in `data/`:
@@ -40,6 +48,12 @@ Generated in `results/` (not tracked by git):
 
 The final report is placed in `docs/` as `report.pdf`.
 
+### Implementation details
+
+Python and C communicate through files: `src/preprocess_data.py` writes `data/hourly_data_2025.csv`, which is read by the C program; the C program writes `results/scenario_results.csv`, which is read by `src/analyze_results.py`.
+
+The Python scripts define all paths relative to the project root using `Path(__file__).resolve().parent.parent`, so they can be run from any directory. The C program uses paths relative to the project root, which is why `run.sh` first moves to the project root before running the workflow.
+
 ## Running the program
 
 ### Dependencies
@@ -53,6 +67,8 @@ The program was developed and run on macOS. It was also tested on Linux (Ubuntu,
 | pandas | 2.3.3 | Data processing |
 | openpyxl | 3.1.5 | Reading the Swissgrid Excel file |
 | matplotlib | 3.9.4 | Figures |
+
+The versions were obtained with `python3 --version`, `gcc --version` and `python3 -m pip show pandas openpyxl matplotlib`.
 
 On macOS, the `gcc` command used in the `Makefile` calls Apple Clang. The C code only uses the standard C library and the math library (`-lm`).
 
