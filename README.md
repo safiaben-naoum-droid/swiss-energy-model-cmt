@@ -106,8 +106,8 @@ Safia Ben-Naoum
 
 ### Data sources
 
-- Energy-Charts, Fraunhofer Institute for Solar Energy Systems ISE. Public net electricity generation and load in Switzerland, 2025. https://www.energy-charts.info (accessed 8 December 2026).
-- Swissgrid. Energy overview Switzerland 2025 (15-minute time series). https://www.swissgrid.ch (accessed 8 December 2026).
+- Energy-Charts, Fraunhofer Institute for Solar Energy Systems ISE. Public net electricity generation and load in Switzerland, 2025. https://www.energy-charts.info/charts/power/chart.htm?l=en&c=CH&interval=year&year=2025 (accessed 8 December 2026).
+- Swissgrid. Energy overview Switzerland 2025 (15-minute time series). https://www.swissgrid.ch/en/home/customers/topics/energy-data-ch.html (accessed 8 December 2026).
 
 ### Code
 
