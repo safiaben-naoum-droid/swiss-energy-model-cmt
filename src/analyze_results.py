@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 from pathlib import Path
 
 # Large fonts so that the figures remain readable in the report
-plt.rcParams["font.size"] = 14
+plt.rcParams["font.size"] = 17
 
 # Define file paths
 project_dir = Path(__file__).resolve().parent.parent
@@ -38,7 +38,7 @@ def plot_heatmaps(results, beta_values, variable, cmap, label, vmin, vmax, filen
     """
     fig, axes = plt.subplots(
         1, len(beta_values),
-        figsize=(16, 6),
+        figsize=(12, 4.8),
         sharey=True,
         constrained_layout=True
     )
@@ -71,10 +71,10 @@ def plot_heatmaps(results, beta_values, variable, cmap, label, vmin, vmax, filen
         n_battery = (heatmap_data.index <= BATTERY_LIMIT_GWH).sum()
         ax.axhline(n_battery - 0.5, color="white", linewidth=2, linestyle="--")
 
-        ax.set_xlabel("Photovoltaic multiplier γ")
-        ax.set_title(f"Nuclear generation: {beta:.0%}")
+        ax.set_title(f"Nuclear: {beta:.0%}")
 
-    axes[0].set_ylabel("Additional storage capacity (GWh)")
+    fig.supxlabel("Photovoltaic multiplier γ")
+    axes[0].set_ylabel("Additional storage (GWh)")
 
     fig.colorbar(image, ax=axes, label=label)
     fig.savefig(results_dir / filename, dpi=300)
@@ -85,7 +85,7 @@ def plot_storage_sensitivity(results, beta_values, filename):
     """Plot demand coverage as a function of storage capacity for selected PV multipliers."""
     fig, axes = plt.subplots(
         1, len(beta_values),
-        figsize=(16, 6),
+        figsize=(12, 4.8),
         sharex=True,
         sharey=True,
         constrained_layout=True
@@ -112,11 +112,11 @@ def plot_storage_sensitivity(results, beta_values, filename):
         ax.set_xscale("symlog", linthresh=1)
         ax.axvline(BATTERY_LIMIT_GWH, color="grey", linestyle="--", linewidth=1)
 
-        ax.set_xlabel("Additional storage capacity (GWh)")
-        ax.set_title(f"Nuclear generation: {beta:.0%}")
-        ax.legend()
+        ax.set_title(f"Nuclear: {beta:.0%}")
         ax.grid(alpha=0.3)
 
+    axes[0].legend()
+    fig.supxlabel("Additional storage capacity (GWh)")
     axes[0].set_ylabel("Demand coverage (%)")
     axes[0].set_ylim(results["demand_coverage_pct"].min(), 100.5)
 
